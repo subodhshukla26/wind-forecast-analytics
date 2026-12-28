@@ -26,10 +26,12 @@ import {
   Wind,
   X,
 } from 'lucide-react'
+import { resolveApiBaseUrl } from './api-config.mjs'
 
-// Base URL configured via Vite environment variable with local fallback
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') || 'http://localhost:8000'
+// Use the frontend server's /api proxy unless a separate API origin is configured.
+const API_BASE_URL = resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL, {
+  production: import.meta.env.PROD,
+})
 
 const navItems = [
   { label: 'Overview', icon: LayoutDashboard },
@@ -110,24 +112,26 @@ export default function App() {
       decision_minute: String(decisionMinute),
     })
 
+    const controller = new AbortController()
+    // Allow for a sleeping Render service to start before the upstream fetches.
+    const timeout = setTimeout(() => controller.abort(), 120_000)
+
     try {
-      const [errorsResponse, summaryResponse] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/errors?${queryParams.toString()}`),
-        fetch(`${API_BASE_URL}/api/accuracy/summary?${queryParams.toString()}`),
-      ])
+      const errorsResponse = await fetch(
+        `${API_BASE_URL}/api/errors?${queryParams.toString()}`,
+        { signal: controller.signal },
+      )
 
       if (!errorsResponse.ok) {
         const errorData = await errorsResponse.json().catch(() => ({}))
         throw new Error(errorData.detail || `Forecast error data failed (${errorsResponse.status})`)
       }
 
-      if (!summaryResponse.ok) {
-        const errorData = await summaryResponse.json().catch(() => ({}))
-        throw new Error(errorData.detail || `Accuracy summary failed (${summaryResponse.status})`)
+      if (!errorsResponse.headers.get('content-type')?.includes('application/json')) {
+        throw new Error('The API returned a non-JSON response. Check that /api is routed to the backend.')
       }
 
       const errorsPayload = await errorsResponse.json()
-      const summaryPayload = await summaryResponse.json()
 
       const rawRecords = Array.isArray(errorsPayload.data) ? errorsPayload.data : []
       const transformedPeriods = rawRecords.map((item) => ({
@@ -143,11 +147,17 @@ export default function App() {
       }))
 
       setPeriods(transformedPeriods)
-      setMetrics(summaryPayload.metrics || null)
+      setMetrics(errorsPayload.metrics || null)
       setLastFetched(new Date())
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'An unexpected error occurred while fetching data.')
+      setError(err?.name === 'AbortError'
+        ? 'The data request timed out after 120 seconds. The backend may be starting or the upstream data service may be slow. Please retry.'
+        : err instanceof TypeError
+        ? `Cannot reach ${API_BASE_URL || 'the frontend server /api proxy'}. Check that the backend is running and the API URL is reachable.`
+        : err instanceof Error ? err.message : 'An unexpected error occurred while fetching data.')
     } finally {
+      clearTimeout(timeout)
+      controller.abort()
       setLoading(false)
       setRefreshing(false)
     }
@@ -353,7 +363,7 @@ export default function App() {
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <AlertCircle size={18} color="#ff7b82" />
                 <span>
-                  <strong>Backend Connection Error:</strong> {error}
+                  <strong>Data request failed:</strong> {error}
                 </span>
               </div>
               <button

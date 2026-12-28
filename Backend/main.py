@@ -1,19 +1,16 @@
-from datetime import date
+from datetime import date, time
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
+from config import get_cors_origins
+
 from services.actuals import fetch_actual_wind_generation
 from services.elexon_client import ElexonAPIError
 from services.forecasts import fetch_wind_forecasts
-from datetime import time, date
 import pandas as pd
 
 from services.accuracy import calculate_forecast_accuracy
-from services.processing import (
-    ProcessingError,
-    build_processed_wind_dataset,
-)
 from services.processing import (
     ProcessingError,
     build_processed_wind_dataset,
@@ -22,15 +19,6 @@ from services.processing import (
 app = FastAPI(
     title="UK Wind Forecast Analytics API",
     version="0.2.0",
-)
-
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
 )
 
 
@@ -174,7 +162,7 @@ def get_latest_eligible_forecasts(
         "data": dataframe_to_records(forecasts),
     }
 
-@app.get("processed")
+@app.get("/api/processed")
 def get_processed_wind_dataset(
     start_date: date = Query(
         default=date(2026, 1, 1),
@@ -396,6 +384,7 @@ def get_detailed_forecast_errors(
         "startDate": start_date,
         "endDate": end_date,
         "evaluatedPeriods": metrics["evaluatedPeriods"],
+        "metrics": metrics,
         "count": len(detailed_errors),
         "data": dataframe_to_records(detailed_errors),
     }
@@ -468,3 +457,14 @@ def dataframe_to_records(
     return clean_dataframe.to_dict(
         orient="records"
     )
+
+
+# Wrap the complete application so unhandled application errors also carry CORS
+# headers. The current public, read-only API does not use cross-origin cookies.
+app = CORSMiddleware(
+    app,
+    allow_origins=get_cors_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type"],
+)
